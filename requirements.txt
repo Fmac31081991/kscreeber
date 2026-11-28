@@ -1,0 +1,25 @@
+# kscreeber - dependencias Python (Windows 11 + CUDA 12)
+# Testado com Python 3.12 (compativel com 3.10/3.11)
+
+# STT offline - Whisper (faster-whisper usa ctranslate2, nao torch)
+faster-whisper==1.2.1
+ctranslate2==4.9.0
+
+# STT offline - Parakeet via GGUF (mesmo motor do Handy; traz runtime CPU/Vulkan)
+# Em PCs com CPU antiga: o transcribe.cpp tem fallback CPU e nao exige CUDA.
+transcribe-cpp==0.4.2
+
+# Captura de audio
+sounddevice>=0.5.1
+numpy>=1.26,<3
+scipy>=1.13
+
+# Globais, clipboard, tray e UI
+pynput>=1.7.6
+pyperclip>=1.9.0
+pystray>=0.19.5
+Pillow>=10.3.0
+
+# DLLs CUDA 12 para o backend do ctranslate2 no Windows
+nvidia-cublas-cu12>=12.6,<13
+nvidia-cudnn-cu12>=9.6,<10

@@ -1,0 +1,30 @@
+{
+  "hotkey": "f8",
+  "active_mode": 1,
+  "model": "large-v3-turbo",
+  "language": "pt",
+  "auto_start": false,
+  "paused": false,
+  "device": "cuda",
+  "compute_type": "float16",
+  "model_preload": true,
+  "quality_preset": "balanced",
+  "backend": "whisper",
+  "parakeet_model": "parakeet-ultra-Q8_0",
+  "parakeet_backend": "auto",
+  "fallback_models": [
+    "small",
+    "tiny"
+  ],
+  "download_fallbacks": true,
+  "local_files_only": "offline",
+  "pending_model_download": "whisper:large-v3-turbo",
+  "vad_filter": false,
+  "beam_size": 5,
+  "initial_prompt": "Transcrição em português do Brasil, com pontuação correta. Exemplos: Olá, como você está? Estou bem, obrigado. Vamos começar.",
+  "condition_on_previous_text": true,
+  "min_duration": 0.5,
+  "paste_delay_ms": 150,
+  "busy_hotkey_action": "block",
+  "history_retention_days": 7
+}

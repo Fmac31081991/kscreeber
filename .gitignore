@@ -1,0 +1,26 @@
+# Ambiente e dependencias (criados por Instalar_e_Iniciar.bat)
+venv/
+__pycache__/
+*.py[cod]
+
+# Pesos dos modelos (baixados na primeira execucao)
+models/
+
+# Preferencias reais do usuario: publicar apenas config.example.json
+config.json
+!config.example.json
+
+# Dados locais: nunca publicar transcricoes, notas ou historico
+transcriptions/
+temp_audio/
+kscreeber.log
+diagnostico.txt
+
+# Atalhos criados localmente pelo Criar_Atalhos.vbs (caminhos absolutos)
+*.lnk
+
+# Backup local da arte (nao faz parte do pacote publicado)
+visual/Cópia_de_segurança_de_visual.cdr
+
+# Arquivos de empacotamento gerados na raiz do projeto
+*.zip

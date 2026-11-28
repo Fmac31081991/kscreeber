@@ -1,0 +1,27 @@
+# kscreeber - dependencias para maquinas antigas / sem CUDA
+# Use com: venv\Scripts\python.exe -m pip install -r requirements_antigo.txt
+# Python 3.10, 3.11 ou 3.12 (validado em 3.12).
+# Nunca tente compilar do codigo-fonte: sem wheel para a versao do Python,
+# o pip deve falhar rapido em vez de quebrar no meson/pythran do SciPy.
+--only-binary=:all:
+
+# Whisper (fallback CPU/int8; ctranslate2 exige SSE4.1 nos binarios prontos)
+faster-whisper==1.2.1
+ctranslate2==4.9.0
+
+# Parakeet via GGUF (mesmo motor do Handy; runtime CPU/Vulkan incluido)
+transcribe-cpp==0.4.2
+
+# Captura de audio
+# IMPORTANTE: numpy>=2.3 elevou o baseline x86-64 para SSE4.2 e da SIGILL
+# (falha de instrucao) em Core 2 Quad. Fixar numpy/scipy/Pillow nestas versoes
+# (baseline SSE2/SSE3), que funcionam sem SSE4.1/4.2.
+sounddevice>=0.5.1
+numpy==1.26.4
+scipy==1.13.1
+
+# Globais, clipboard, tray e UI
+pynput>=1.7.6
+pyperclip>=1.9.0
+pystray>=0.19.5
+Pillow==10.4.0
