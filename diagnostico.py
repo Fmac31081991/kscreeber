@@ -229,8 +229,8 @@ def main() -> int:
         log("Nao foi possivel ler config.json")
     # Arquivos de versoes anteriores nao tem as chaves novas: mostra os
     # valores que o aplicativo realmente usa (DEFAULT_CONFIG em main.py).
-    config.setdefault("backend", "whisper")
-    config.setdefault("parakeet_model", "parakeet-ultra-Q8_0")
+    config.setdefault("backend", "parakeet")
+    config.setdefault("parakeet_model", "parakeet-110m-Q8_0")
     config.setdefault("parakeet_backend", "auto")
     for key in (
         "backend",

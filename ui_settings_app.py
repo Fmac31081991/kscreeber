@@ -56,6 +56,7 @@ class SettingsWindow:
         on_auto_start: Callable[[bool], None],
         on_busy_action: Callable[[str], None] | None = None,
         on_capture_state_change: Callable[[bool], None] | None = None,
+        primary_model_key: str = "",
     ) -> None:
         self._hotkey = hotkey
         self._retention_days = retention_days
@@ -71,6 +72,7 @@ class SettingsWindow:
         self._whisper_key = whisper_key
         self._parakeet_key = parakeet_key
         self._access = access
+        self._primary_model_key = primary_model_key
         self._auto_start_check = auto_start_check
         self._on_hotkey = on_hotkey
         self._on_model = on_model
@@ -108,6 +110,18 @@ class SettingsWindow:
             self._queue.put(
                 ("models", (list(whisper_options), list(parakeet_options)))
             )
+
+    def set_selected_model(
+        self, backend: str, whisper_key: str, parakeet_key: str
+    ) -> None:
+        """Realinha os radiobuttons com a seleção vigente após um cancelamento."""
+        if not self._closed:
+            key = (
+                whisper_key
+                if backend == "whisper"
+                else parakeet_key
+            )
+            self._queue.put(("selection", f"{backend}:{key}"))
 
     def close(self) -> None:
         if self._closed:
@@ -188,6 +202,10 @@ class SettingsWindow:
                         root.lift()
                         root.attributes("-topmost", True)
                         root.focus_force()
+                    if kind == "selection":
+                        if hasattr(self, "_model_var"):
+                            self._model_var.set(str(_value))
+                            self._update_clear_button()
                     if kind == "models":
                         whisper_options, parakeet_options = _value  # type: ignore[misc]
                         for backend, options in (
@@ -238,6 +256,7 @@ class SettingsWindow:
                 "_save_hotkey_button",
                 "_cancel_capture_button",
                 "_model_radios",
+                "_clear_model_button",
                 "_root_ref",
                 "_busy_var",
                 "_window_icon",
@@ -542,7 +561,10 @@ class SettingsWindow:
             foreground="#555555",
         ).pack(anchor="w", pady=(8, 0))
 
-        startup_box = ttk.LabelFrame(parent, text="Sistema", padding=10)
+        # Caixa mantida sem titulo: o texto "Sistema" sugeria um painel de
+        # diagnostico vazio e gerava confusao. O conteudo (inicio automatico)
+        # continua exatamente onde estava.
+        startup_box = ttk.LabelFrame(parent, padding=10)
         startup_box.pack(fill="x")
         self._auto_start_var = tk.BooleanVar(value=self._safe_auto_start())
         ttk.Checkbutton(
@@ -579,7 +601,7 @@ class SettingsWindow:
                 text=label,
                 variable=self._model_var,
                 value=f"whisper:{key}",
-                command=lambda k=key: self._on_model("whisper", k),
+                command=lambda k=key: self._selected_model_changed("whisper", k),
             )
             radio.pack(anchor="w", pady=2)
             self._model_radios[f"whisper:{key}"] = radio
@@ -592,14 +614,34 @@ class SettingsWindow:
                 text=label,
                 variable=self._model_var,
                 value=f"parakeet:{key}",
-                command=lambda k=key: self._on_model("parakeet", k),
+                command=lambda k=key: self._selected_model_changed("parakeet", k),
             )
             radio.pack(anchor="w", pady=2)
             self._model_radios[f"parakeet:{key}"] = radio
 
-        ttk.Button(
+        self._clear_model_button = ttk.Button(
             parent, text="Limpar modelo selecionado...", command=self._on_clear_model
-        ).pack(anchor="w")
+        )
+        self._clear_model_button.pack(anchor="w")
+        self._update_clear_button()
+
+    def _selected_model_changed(self, backend: str, key: str) -> None:
+        self._on_model(backend, key)
+        self._update_clear_button()
+
+    def _update_clear_button(self) -> None:
+        """O modelo primario e obrigatorio: so pode ser atualizado, nao limpo."""
+        button = getattr(self, "_clear_model_button", None)
+        if button is None:
+            return
+        selected = ""
+        if hasattr(self, "_model_var"):
+            selected = str(self._model_var.get())
+        is_primary = bool(self._primary_model_key) and selected == self._primary_model_key
+        try:
+            button.config(state="disabled" if is_primary else "normal")
+        except tk.TclError:  # janela ja fechada
+            pass
 
     def _build_access_tab(self, parent: ttk.Frame) -> None:
         ttk.Label(

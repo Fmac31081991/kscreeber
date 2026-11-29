@@ -5,6 +5,11 @@ porcentagem nem megabytes, apenas fica animando enquanto o download corre.
 Isso evita a sensacao de travamento quando o servidor nao informa tamanho ou
 quando o progresso real nao acompanha a interface. Ao terminar, a animacao
 para, uma barra determinada em 100% aparece e o botao OK e habilitado.
+
+O botao Cancelar existe porque a barra em loop nao diz se o download esta
+perto de terminar: assim o usuario pode desistir de um modelo pesado escolhido
+por engano. Na primeira execucao ele vem desabilitado -- o modelo basico e
+obrigatorio. O app recebe ``on_cancel`` e faz a limpeza dos arquivos parciais.
 """
 
 from __future__ import annotations
@@ -13,6 +18,7 @@ import queue
 import threading
 import tkinter as tk
 from tkinter import ttk
+from typing import Callable
 
 
 class DownloadProgressWindow:
@@ -23,10 +29,17 @@ class DownloadProgressWindow:
     atualizacoes passam por uma fila e sao aplicadas apenas na thread do Tk.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        allow_cancel: bool = True,
+        on_cancel: Callable[[], None] | None = None,
+    ) -> None:
         self._queue: queue.Queue[tuple] = queue.Queue()
         self._closed = False
         self._finished = False
+        self._allow_cancel = bool(allow_cancel)
+        self._on_cancel = on_cancel
         self._thread = threading.Thread(
             target=self._run, name="kscreeberProgressUI", daemon=False
         )
@@ -77,14 +90,14 @@ class DownloadProgressWindow:
             text="O kscreeber esta preparando um modelo de transcricao.",
             font=("Segoe UI", 10, "bold"),
         )
-        heading.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        heading.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
 
         name = ttk.Label(frame, text="Preparando...", wraplength=360, justify="left")
-        name.grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        name.grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, 8))
 
         # Barra indeterminada: fica animando sem prometer um percentual falso.
         marquee = ttk.Progressbar(frame, mode="indeterminate", length=360)
-        marquee.grid(row=2, column=0, columnspan=2, sticky="ew")
+        marquee.grid(row=2, column=0, columnspan=3, sticky="ew")
         marquee.start()
 
         # So aparece no final, para deixar claro que o processo concluiu.
@@ -92,11 +105,11 @@ class DownloadProgressWindow:
             frame, mode="determinate", length=360, maximum=100
         )
         done_bar["value"] = 100
-        done_bar.grid(row=2, column=0, columnspan=2, sticky="ew")
+        done_bar.grid(row=2, column=0, columnspan=3, sticky="ew")
         done_bar.grid_remove()
 
         detail = ttk.Label(frame, text="Aguarde...", foreground="#555555", wraplength=360)
-        detail.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        detail.grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
         ttk.Label(
             frame,
@@ -104,7 +117,48 @@ class DownloadProgressWindow:
             "Nao feche o kscreeber. O audio continua sendo processado localmente.",
             foreground="#555555",
             justify="left",
-        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(12, 0))
+        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(12, 0))
+
+        cancel_state = "normal" if self._allow_cancel else "disabled"
+        cancel_hint = (
+            "Cancelar desfaz o download e remove os arquivos parciais."
+            if self._allow_cancel
+            else "O modelo basico e obrigatorio na primeira execucao."
+        )
+        ttk.Label(
+            frame,
+            text=cancel_hint,
+            foreground="#555555",
+            wraplength=360,
+            justify="left",
+        ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(8, 0))
+
+        cancel_clicked = False
+
+        def request_cancel() -> None:
+            """Avisa o app (thread de download) e fecha a janela imediatamente."""
+            nonlocal cancel_clicked
+            if cancel_clicked or not self._allow_cancel:
+                return
+            cancel_clicked = True
+            cancel_button.config(state="disabled")
+            ok_button.config(state="disabled")
+            detail.config(text="Cancelando download e limpando arquivos parciais...")
+            if self._on_cancel is not None:
+                try:
+                    self._on_cancel()
+                except Exception:  # noqa: BLE001 - a UI nao pode quebrar o app
+                    pass
+            self._queue.put(("cancel", None, None, None))
+
+        cancel_button = ttk.Button(
+            frame,
+            text="Cancelar download",
+            state=cancel_state,
+            width=18,
+            command=request_cancel,
+        )
+        cancel_button.grid(row=6, column=0, sticky="w", pady=(10, 0))
 
         ok_button = ttk.Button(
             frame,
@@ -113,7 +167,7 @@ class DownloadProgressWindow:
             width=12,
             command=lambda: self._queue.put(("done", None, None, None)),
         )
-        ok_button.grid(row=5, column=1, sticky="e", pady=(12, 0))
+        ok_button.grid(row=6, column=2, sticky="e", pady=(10, 0))
 
         root.update_idletasks()
         width = root.winfo_width()
@@ -122,13 +176,13 @@ class DownloadProgressWindow:
         y = (root.winfo_screenheight() // 2) - (height // 2)
         root.geometry(f"+{x}+{y}")
         root.focus_force()
-        root.protocol("WM_DELETE_WINDOW", lambda: None)  # download nao e cancelavel aqui
+        root.protocol("WM_DELETE_WINDOW", lambda: None)  # so os botoes fecham
 
         def poll() -> None:
             try:
                 while True:
                     kind, text, _value, extra = self._queue.get_nowait()
-                    if kind in ("close", "done"):
+                    if kind in ("close", "done", "cancel"):
                         root.quit()
                         return
                     if kind == "finish":
@@ -139,12 +193,14 @@ class DownloadProgressWindow:
                         heading.config(text="Download concluido - modelo pronto")
                         name.config(text="Clique em OK para fechar esta janela.")
                         detail.config(text=text or "")
+                        cancel_button.config(state="disabled")
                         ok_button.config(state="normal")
                         ok_button.focus_set()
                         root.after(120_000, root.quit)  # nunca prende a thread
                         continue
-                    name.config(text=text)
-                    detail.config(text=extra or "Aguarde...")
+                    if not cancel_clicked:
+                        name.config(text=text)
+                        detail.config(text=extra or "Aguarde...")
             except queue.Empty:
                 pass
             root.after(100, poll)
@@ -155,5 +211,5 @@ class DownloadProgressWindow:
         finally:
             # Libera as closures registradas via after() antes de destruir o
             # root, evitando Tcl_AsyncDelete no encerramento do processo.
-            del poll
+            del poll, request_cancel
             root.destroy()

@@ -38,7 +38,12 @@ from parakeet_transcriber import (
     gguf_is_cached,
 )
 from recorder import AudioRecorder, wav_duration
-from transcriber import ModelDownloadProgress, WhisperTranscriber, model_is_cached
+from transcriber import (
+    DownloadCancelled,
+    ModelDownloadProgress,
+    WhisperTranscriber,
+    model_is_cached,
+)
 from ui_confirm import confirm_async
 from ui_progress import DownloadProgressWindow
 from ui_settings_app import SettingsWindow
@@ -51,7 +56,7 @@ except ImportError:  # pragma: no cover
     winsound = None  # type: ignore[assignment]
 
 # Formato do autor: ver.ANO.MÊS.DIA.HORA.MINUTO (identifica o build exato).
-APP_VERSION = "ver.2026.11.28.11.11"
+APP_VERSION = "ver.2026.11.29.01.00"
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -64,7 +69,11 @@ NOTES_DIR = TRANSCRIPTIONS_DIR / "notes"
 # numerico para aparecer sempre primeiro no Explorer.
 HISTORY_PATH = NOTES_DIR / "00_historico_geral.txt"
 LEGACY_HISTORY_PATH = TRANSCRIPTIONS_DIR / "kscreeber_history.txt"
-CLEANUP_STATE_PATH = NOTES_DIR / ".kscreeber_cleanup.json"
+# Estado interno do app: nunca dentro de transcriptions/notes/, que e uma
+# pasta de uso do usuario e costuma ser compactada/compartilhada.
+STATE_DIR = BASE_DIR / ".kscreeber"
+CLEANUP_STATE_PATH = STATE_DIR / "cleanup_state.json"
+LEGACY_CLEANUP_STATE_PATH = NOTES_DIR / ".kscreeber_cleanup.json"
 MODELS_DIR = BASE_DIR / "models"
 
 # Watchdog do atalho: apos suspensao/bloqueio da tela, o Windows pode nao
@@ -86,7 +95,9 @@ DEFAULT_CONFIG: dict[str, object] = {
     "compute_type": "float16",
     "model_preload": True,
     "quality_preset": "balanced",
-    "backend": "whisper",
+    # Primario: Parakeet 110M, o mais leve. E obrigatorio na primeira execucao
+    # e so pode ser atualizado (nunca limpo/removido pela interface).
+    "backend": "parakeet",
     "parakeet_model": DEFAULT_PARAKEET_MODEL,
     "parakeet_backend": "auto",
     "fallback_models": ["small", "tiny"],
@@ -161,6 +172,21 @@ def model_permission_key(config: dict[str, object]) -> str:
     return f"whisper:{str(config.get('model') or 'large-v3-turbo')}"
 
 
+def selected_ui_key(config: dict[str, object]) -> str:
+    """Chave usada pelos radiobuttons: ``backend:chave-do-preset``."""
+    if str(config.get("backend") or "whisper").strip().lower() == "parakeet":
+        return f"parakeet:{config.get('parakeet_model') or DEFAULT_PARAKEET_MODEL}"
+    return f"whisper:{config.get('quality_preset') or 'balanced'}"
+
+
+def primary_model_key() -> str:
+    """Modelo basico obrigatorio, definido pelos padroes do app."""
+    backend = str(DEFAULT_CONFIG.get("backend") or "whisper").strip().lower()
+    if backend == "parakeet":
+        return f"parakeet:{DEFAULT_PARAKEET_MODEL}"
+    return f"whisper:{DEFAULT_CONFIG.get('quality_preset') or 'balanced'}"
+
+
 def grant_first_download(config: dict[str, object]) -> None:
     """Libera um unico download do modelo ativo quando ele ainda nao existe."""
     config["pending_model_download"] = ""
@@ -227,7 +253,7 @@ def apply_history_retention_on_boot(config: dict[str, object]) -> None:
     """Aplica a retencao apenas na inicializacao seguinte a um reinicio.
 
     O `GetTickCount64` volta a zero quando o PC reinicia. Guardamos o ultimo
-    valor conhecido em `.kscreeber_cleanup.json`; se o valor atual for menor,
+    valor conhecido em `.kscreeber/cleanup_state.json`; se o valor atual for menor,
     houve reboot e a idade do arquivo pode ser avaliada. Reinicios do app dentro
     da mesma sessao nao disparam limpeza alguma.
     """
@@ -316,7 +342,7 @@ class State(str, Enum):
 
 
 def ensure_directories() -> None:
-    for directory in (TEMP_DIR, TRANSCRIPTIONS_DIR, NOTES_DIR, MODELS_DIR):
+    for directory in (TEMP_DIR, TRANSCRIPTIONS_DIR, NOTES_DIR, MODELS_DIR, STATE_DIR):
         directory.mkdir(parents=True, exist_ok=True)
     if not HISTORY_PATH.exists():
         HISTORY_PATH.touch(exist_ok=True)
@@ -326,6 +352,18 @@ def ensure_directories() -> None:
         try:
             LEGACY_HISTORY_PATH.unlink()
             log_without_app("Historico antigo (raiz de transcriptions) removido")
+        except OSError:
+            pass
+    # Migra o estado de limpeza para a pasta reservada do aplicativo. O arquivo
+    # antigo ficava em notes/ e era incluido nos backups das transcricoes.
+    if LEGACY_CLEANUP_STATE_PATH.exists():
+        try:
+            if not CLEANUP_STATE_PATH.exists():
+                LEGACY_CLEANUP_STATE_PATH.replace(CLEANUP_STATE_PATH)
+                log_without_app("Estado de limpeza movido para .kscreeber/")
+            else:
+                LEGACY_CLEANUP_STATE_PATH.unlink()
+                log_without_app("Estado de limpeza antigo removido de notes/")
         except OSError:
             pass
     # Remove sobras de uma execucao anterior encerrada abruptamente (RF04).
@@ -359,6 +397,48 @@ def model_cache_exists(model: str, backend: str = "whisper") -> bool:
     if backend == "parakeet":
         return gguf_is_cached(model, MODELS_DIR)
     return model_is_cached(model, MODELS_DIR)
+
+
+def cleanup_partial_download(cache_dir: Path | None) -> None:
+    """Remove residuos de um download cancelado sem apagar modelo instalado.
+
+    O cache do Hugging Face guarda arquivos ainda em transferencia como
+    ``*.incomplete`` dentro de ``blobs/`` e usa ``tmp/`` para trabalho. Os
+    ``snapshots/`` e ``refs/`` so sao gravados ao concluir: permanecem intactos
+    quando o modelo ja estava instalado e apenas recebia uma atualizacao.
+    """
+    if cache_dir is None or not cache_dir.is_dir():
+        return
+    try:
+        for pattern in ("blobs/*.incomplete", "blobs/*.tmp", "tmp/*", "*.incomplete"):
+            for item in cache_dir.glob(pattern):
+                if item.is_dir() and not item.is_symlink():
+                    shutil.rmtree(item, ignore_errors=True)
+                else:
+                    try:
+                        item.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        for name in ("blobs", "tmp"):
+            folder = cache_dir / name
+            if folder.is_dir():
+                try:
+                    folder.rmdir()  # so se estiver vazia
+                except OSError:
+                    pass
+        snapshots = cache_dir / "snapshots"
+        has_snapshot = snapshots.is_dir() and any(snapshots.glob("*/*"))
+        if not has_snapshot:
+            # Download interrompido antes do commit: refs/snapshots vazios
+            # tambem sao descarte e nao devem ficar como resquicio.
+            for name in ("refs", "snapshots"):
+                folder = cache_dir / name
+                if folder.is_dir():
+                    shutil.rmtree(folder, ignore_errors=True)
+            if not any(cache_dir.iterdir()):
+                shutil.rmtree(cache_dir, ignore_errors=True)
+    except OSError:
+        pass
 
 
 def resolve_local_files_only(config: dict[str, object]) -> bool:
@@ -527,6 +607,9 @@ class kscreeberApp:
 
     def __init__(self) -> None:
         ensure_directories()
+        # A janela de download so permite cancelar depois da primeira execucao:
+        # nela o modelo basico e obrigatorio para qualquer uso futuro.
+        self._first_run = not CONFIG_PATH.is_file()
         self.config = load_config()
         # Verificacao de retencao so aqui (inicializacao), nunca durante o uso.
         apply_history_retention_on_boot(self.config)
@@ -541,6 +624,10 @@ class kscreeberApp:
         self.recorder = AudioRecorder(TEMP_DIR)
         self.transcriber: WhisperTranscriber | ParakeetTranscriber | None = None
         self._active_progress_window: DownloadProgressWindow | None = None
+        self._download_cancel_event = threading.Event()
+        self._download_cancelled = False
+        self._previous_transcriber: WhisperTranscriber | ParakeetTranscriber | None = None
+        self._previous_selection: dict[str, object] | None = None
         self._model_event = threading.Event()
         self._model_error: BaseException | None = None
         self._model_loader_started = False
@@ -606,6 +693,8 @@ class kscreeberApp:
             if self._model_loader_started:
                 return
             self._model_loader_started = True
+            self._download_cancel_event.clear()
+            self._download_cancelled = False
             generation = self._model_generation
         threading.Thread(
             target=self._load_model_worker,
@@ -638,6 +727,7 @@ class kscreeberApp:
                 backend=str(self.config.get("parakeet_backend") or "auto"),
                 progress_callback=on_progress,
                 on_attempt=self._log,
+                cancel_event=self._download_cancel_event,
             )
 
         fallback_models = self.config.get("fallback_models", ["small", "tiny"])
@@ -663,6 +753,7 @@ class kscreeberApp:
             download_fallbacks=bool(self.config.get("download_fallbacks", True))
             and not explicit_offline,
             on_attempt=self._log,
+            cancel_event=self._download_cancel_event,
         )
 
     def _load_model_worker(self, generation: int) -> None:
@@ -674,6 +765,7 @@ class kscreeberApp:
             self._report_download(info, progress)
 
         loaded_ok = False
+        cancelled = False
         try:
             transcriber = self._build_transcriber(on_progress)
             if generation != self._model_generation:
@@ -702,7 +794,17 @@ class kscreeberApp:
                 self._log(
                     "Download unico concluido; o Acesso ao Modelo continua Offline."
                 )
+            # Este e agora o ultimo estado comprovadamente funcional.
+            self._previous_transcriber = transcriber
+            self._previous_selection = self._selection_snapshot()
             loaded_ok = True
+        except DownloadCancelled:
+            # BaseException: nao pode cair no fallback nem no log de falha.
+            if generation != self._model_generation:
+                return
+            cancelled = True
+            self._download_cancelled = True
+            self._log("Download cancelado pelo usuario; limpando arquivos parciais.")
         except BaseException as exc:  # noqa: BLE001 - sinaliza erro a quem aguarda
             if generation != self._model_generation:
                 return
@@ -720,6 +822,14 @@ class kscreeberApp:
                     if self._active_progress_window is window:
                         self._active_progress_window = None
             if generation == self._model_generation:
+                if cancelled:
+                    # A seleção acidental volta para o último modelo que
+                    # funcionou (ou para o primário) e nada de parcial fica.
+                    cleanup_partial_download(self.selected_model_cache_dir())
+                    self.config["pending_model_download"] = ""
+                    self._restore_previous_selection()
+                    self._refresh_settings_model_status()
+                    return
                 self._download_status = ""
                 self._model_event.set()
                 self._waiting_model = False
@@ -748,14 +858,90 @@ class kscreeberApp:
                 f"Baixando modelo {info.model} ({info.count} arquivos) — "
                 "acompanhe a janela de progresso"
             )
-            holder["window"] = DownloadProgressWindow()
+            holder["window"] = DownloadProgressWindow(
+                allow_cancel=not self._first_run,
+                on_cancel=self._cancel_download,
+            )
             self._active_progress_window = holder["window"]
         holder["window"].update(f"Baixando {info.model}: {info.filename}", percent, detail)
         self._download_status = f"Baixando {info.model}..."
         self._update_tray()
 
+    def _cancel_download(self) -> None:
+        """Chamado pela janela de progresso; interrompe o download na origem."""
+        if self._download_cancel_event.is_set():
+            return
+        self._download_cancel_event.set()
+        self._download_cancelled = True
+        self._log("Cancelamento solicitado na janela de download.")
+        self._download_status = "Cancelando download..."
+        self._update_tray()
+
+    def _selection_snapshot(self) -> dict[str, object]:
+        """Copia da seleção que efetivamente funcionou na última carga."""
+        return {
+            "backend": str(self.config.get("backend") or "whisper"),
+            "quality_preset": str(self.config.get("quality_preset") or "balanced"),
+            "model": str(self.config.get("model") or "large-v3-turbo"),
+            "parakeet_model": str(
+                self.config.get("parakeet_model") or DEFAULT_PARAKEET_MODEL
+            ),
+            "compute_type": str(self.config.get("compute_type") or "float16"),
+        }
+
+    def _restore_previous_selection(self) -> None:
+        """Volta ao último modelo utilizável após um cancelamento."""
+        if self._previous_selection is not None:
+            self.config.update(self._previous_selection)
+        else:
+            # Ainda nao havia modelo carregado: garante o primario padrao.
+            self.config["backend"] = str(DEFAULT_CONFIG["backend"])
+            self.config["quality_preset"] = str(DEFAULT_CONFIG["quality_preset"])
+            self.config["model"] = str(DEFAULT_CONFIG["model"])
+            self.config["parakeet_model"] = DEFAULT_PARAKEET_MODEL
+            self.config["compute_type"] = str(DEFAULT_CONFIG["compute_type"])
+        self.config["pending_model_download"] = ""
+        self.save_config()
+        self._log(
+            "Seleção restaurada para "
+            f"{self.selected_model_label()} após cancelamento."
+        )
+        if self._previous_transcriber is not None:
+            self.transcriber = self._previous_transcriber
+            self._model_error = None
+            self._waiting_model = False
+            self._download_status = ""
+            self._model_event.set()
+        else:
+            # Nao havia modelo em memoria: dispara o carregamento do padrao.
+            self._model_error = None
+            self._waiting_model = False
+            self._download_status = ""
+            self._model_event.clear()
+            with self._model_start_lock:
+                self._model_loader_started = False
+            self._start_model_loader()
+        self._update_tray()
+        self._refresh_settings_selection()
+
+    def _refresh_settings_selection(self) -> None:
+        """Atualiza os radiobuttons quando a seleção muda fora da janela."""
+        settings = self._settings_window
+        if settings is None or not settings.is_alive():
+            return
+        settings.set_selected_model(
+            self._active_backend(),
+            str(self.config.get("quality_preset") or "balanced"),
+            str(self.config.get("parakeet_model") or DEFAULT_PARAKEET_MODEL),
+        )
+
     def _reload_model(self) -> None:
         """Recarrega o modelo apos troca de motor, preset ou acesso a rede."""
+        # Guarda o ultimo estado que realmente funcionou: se o novo download
+        # for cancelado, e para ele que a interface volta.
+        if self.transcriber is not None:
+            self._previous_transcriber = self.transcriber
+            self._previous_selection = self._selection_snapshot()
         old_window = self._active_progress_window
         if old_window is not None:
             old_window.close()
@@ -1096,6 +1282,9 @@ class kscreeberApp:
 
     def ask_clear_models(self) -> None:
         """Pedem confirmacao antes de apagar apenas o modelo selecionado."""
+        if selected_ui_key(self.config) == primary_model_key():
+            self._log("Modelo primario so pode ser atualizado; limpeza bloqueada.")
+            return
         if self.state == State.PROCESSING:
             self._log("Nao e possivel limpar modelos durante uma transcricao.")
             return
@@ -1124,6 +1313,9 @@ class kscreeberApp:
 
     def _clear_models_confirmed(self, confirmed: bool) -> None:
         """Apaga somente o cache do modelo selecionado, apos confirmacao."""
+        if selected_ui_key(self.config) == primary_model_key():
+            self._log("Modelo primario so pode ser atualizado; limpeza bloqueada.")
+            return
         if not confirmed:
             self._log("Limpeza de modelo cancelada.")
             return
@@ -1239,6 +1431,7 @@ class kscreeberApp:
             on_clear_model=self.ask_clear_models,
             on_auto_start=self.set_auto_start_enabled,
             on_capture_state_change=self._set_ui_capture,
+            primary_model_key=primary_model_key(),
         )
         self._log("Janela unica de configuracoes aberta")
 

@@ -1,6 +1,6 @@
 # kscreeber
 
-**ver.2026.11.28.11.11**
+**ver.2026.11.29.01.00**
 
 ## O que é o kscreeber
 
@@ -40,9 +40,11 @@ Windows). O primeiro uso deve ser feito pelo arquivo `.bat`:
 3. É necessário ter **Python 3.10, 3.11 ou 3.12 de 64 bits** instalado e
    acesso à internet nessa primeira vez para baixar os pacotes. O script
    nunca usa `py -3` (que poderia escolher uma versão incompatível, como 3.15).
-4. Na primeira execução do app, o modelo selecionado é baixado com uma janela
-   de progresso animada; ao terminar, o botão **OK** fica disponível e a janela
-   se fecha sozinha após 2 minutos se você não clicar.
+4. Na primeira execução do app, o modelo primário (Parakeet 110M, o mais leve)
+   é baixado com uma janela de progresso animada; ao terminar, o botão **OK**
+   fica disponível e a janela se fecha sozinha após 2 minutos se você não
+   clicar. Nessa primeira vez o botão **Cancelar download** fica desabilitado:
+   é obrigatório baixar o modelo básico para usar o aplicativo.
 5. Depois disso, no dia a dia, use o atalho **`kscreeber - Iniciar.lnk`** ou
    **`Iniciar_kscreeber.vbs`** (sem console). Se o `venv/` já existir, o `.vbs`
    pode ser usado diretamente, sem passar pelo `.bat`.
@@ -71,12 +73,12 @@ Comuns a todos os modelos:
 | Motor / opção | Download aproximado | RAM mínima | CPU / GPU | Quando escolher |
 | --- | --- | --- | --- | --- |
 | Whisper **Rápido** (`small`, greedy) | ~464 MB | 4 GB | Exige SSE4.1; CPU ou CUDA | PC modesto, resposta mais rápida |
-| Whisper **Balanceado** (`large-v3-turbo`) | ~1,6 GB | 8 GB | SSE4.1; CUDA com 6 GB de VRAM recomendado | Padrão: bom equilíbrio entre precisão e velocidade |
+| Whisper **Balanceado** (`large-v3-turbo`) | ~1,6 GB | 8 GB | SSE4.1; CUDA com 6 GB de VRAM recomendado | Bom equilíbrio entre precisão e velocidade |
 | Whisper **Máxima precisão** (`large-v3`) | ~3,1 GB | 8–12 GB | SSE4.1; CUDA com 8 GB de VRAM recomendado | Melhor transcrição, máquina mais potente |
 | Parakeet **Ultra Q8** (português, 25 idiomas) | ~740 MB | 4–6 GB | CPU comum (sem SSE4.1), Vulkan opcional | Melhor precisão do Parakeet |
 | Parakeet **Ultra Q4 leve** | ~486 MB | 4 GB | CPU comum (sem SSE4.1), Vulkan opcional | Menos RAM, PC antigo |
 | Parakeet **TDT v3 Q8** (25 idiomas) | ~740 MB | 4–6 GB | CPU comum (sem SSE4.1), Vulkan opcional | Alternativa ao Ultra |
-| Parakeet **110M Q8** | ~135 MB | 2–4 GB | CPU comum (sem SSE4.1) | Teste leve, somente inglês |
+| Parakeet **110M Q8** | ~135 MB | 2–4 GB | CPU comum (sem SSE4.1) | **Padrão / primário**: obrigatório na primeira execução, somente inglês |
 
 Notas:
 
@@ -104,9 +106,28 @@ Notas:
 | Aba | Conteúdo |
 | --- | --- |
 | **Geral** | captura do atalho, **Durante uma transcrição** (enfileirar ou bloquear — padrão: bloquear), **Apagar em** → dias → *Aplicar* / *Limpar agora*, *Iniciar com o Windows* |
-| **Motor / Modelo** | opções Whisper e Parakeet com tamanho do download e selo `Instalado ✓` / `Não baixado`; *Limpar modelo selecionado...* |
+| **Motor / Modelo** | opções Whisper e Parakeet com tamanho do download e selo `Instalado ✓` / `Não baixado`; *Limpar modelo selecionado...* (desabilitado para o modelo primário) |
 | **Acesso ao Modelo** | Automático / Offline / Online |
 | **Ajuda / Sobre** | este README, em texto somente leitura com rolagem |
+
+### Cancelar um download e modelo primário
+
+A janela de download usa uma barra em loop (não mostra porcentagem), então
+depois da primeira execução ela traz o botão **Cancelar download**. Isso permite
+desistir rapidamente de um modelo pesado escolhido por engano. Ao cancelar:
+
+- a transferência é interrompida;
+- os resíduos do cache (arquivos `.incomplete` e pastas temporárias) são
+  removidos — um modelo já instalado que estava apenas sendo atualizado
+  continua intacto;
+- a seleção volta automaticamente para o último modelo que funcionou (ou para
+  o modelo primário, se ainda não havia nenhum), inclusive nos radiobuttons da
+  aba *Motor / Modelo*.
+
+O **modelo primário** é o Parakeet 110M, baixado obrigatoriamente na primeira
+execução. Ele **não pode ser limpo nem removido**: o botão *Limpar modelo
+selecionado...* fica desabilitado quando ele está selecionado. Ele pode ser
+atualizado normalmente.
 
 ### Se você apertar o atalho durante uma transcrição
 
@@ -150,6 +171,10 @@ nunca apaga** o histórico automaticamente.
   mexer na área de transferência.
 - O histórico antigo (`transcriptions/kscreeber_history.txt`) é removido
   automaticamente na primeira execução desta versão.
+- O estado interno da limpeza por tempo fica em `.kscreeber/cleanup_state.json`,
+  em uma pasta reservada do aplicativo. O arquivo antigo
+  (`.kscreeber_cleanup.json`) é movido automaticamente para lá e remove a
+  necessidade de excluir arquivos de sistema ao compartilhar `notes/`.
 
 ## Modelos e acesso à rede
 
@@ -263,6 +288,7 @@ kscreeber/
   Instalar_e_Iniciar.bat    - primeira execucao: cria venv e inicia o app
   venv/                     - ambiente virtual (NAO copiar para outro PC)
   temp_audio/               - .wav temporarios (apagados apos transcricao)
+  .kscreeber/               - estado interno (cleanup_state.json)
   models/                   - cache dos modelos Whisper/GGUF
   transcriptions/
     notes/

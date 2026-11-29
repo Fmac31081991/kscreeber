@@ -12,6 +12,7 @@ mesmo se o pacote opcional nao estiver instalado.
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -54,7 +55,9 @@ PARAKEET_MODELS: dict[str, dict[str, str]] = {
     },
 }
 
-DEFAULT_PARAKEET_MODEL = "parakeet-ultra-Q8_0"
+# Modelo primario: o mais leve e obrigatorio na primeira execucao. Nao pode
+# ser limpo/removido pela interface; apenas atualizado.
+DEFAULT_PARAKEET_MODEL = "parakeet-110m-Q8_0"
 
 INSTALL_HINT = (
     "instale com: venv\\Scripts\\python.exe -m pip install transcribe-cpp==0.4.2"
@@ -113,11 +116,17 @@ def download_parakeet_with_progress(
     model_name: str,
     download_root: Path | str,
     on_progress: Callable[[ModelDownloadProgress], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> None:
     """Baixa um unico GGUF com progresso real de bytes."""
     spec = parakeet_spec(model_name)
     download_files_with_progress(
-        spec["label"], spec["repo"], [spec["file"]], download_root, on_progress
+        spec["label"],
+        spec["repo"],
+        [spec["file"]],
+        download_root,
+        on_progress,
+        cancel_event,
     )
 
 
@@ -144,6 +153,7 @@ class ParakeetTranscriber:
         backend: str = "auto",
         progress_callback: Callable[[ModelDownloadProgress], None] | None = None,
         on_attempt: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ):
         self.spec = parakeet_spec(model)
         self.model_name = model
@@ -158,6 +168,7 @@ class ParakeetTranscriber:
         self.fallback_reason: str | None = None
         self.attempts: list[str] = []
         self.on_attempt = on_attempt
+        self.cancel_event = cancel_event
         self.model = None
         self._gguf_path: Path | None = None
 
@@ -177,7 +188,7 @@ class ParakeetTranscriber:
         if not self.download_root:
             raise RuntimeError("pasta de modelos nao foi informada")
         download_parakeet_with_progress(
-            self.model_name, self.download_root, progress_callback
+            self.model_name, self.download_root, progress_callback, self.cancel_event
         )
         path = gguf_path(self.model_name, self.download_root)
         if path is None:

@@ -16,6 +16,9 @@ temp_audio/
 kscreeber.log
 diagnostico.txt
 
+# Estado interno do aplicativo (pasta reservada, fora de notes/)
+.kscreeber/
+
 # Atalhos criados localmente pelo Criar_Atalhos.vbs (caminhos absolutos)
 *.lnk
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,6 +49,14 @@ MODEL_REPOS: dict[str, str] = {
 }
 
 
+class DownloadCancelled(BaseException):
+    """Sinaliza que o usuario cancelou o download em andamento.
+
+    Deriva de BaseException (nao de Exception) para nao ser engolida pelos
+    fallbacks dos transcribers e chegar ao worker que faz a limpeza do cache.
+    """
+
+
 @dataclass(frozen=True)
 class ModelDownloadProgress:
     """Evento de progresso de um arquivo do modelo."""
@@ -79,6 +88,7 @@ def download_files_with_progress(
     files: Sequence[str],
     download_root: Path | str,
     on_progress: Callable[[ModelDownloadProgress], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> None:
     """Baixa arquivos de um repo reportando bytes reais (para a janela de UI).
 
@@ -93,7 +103,12 @@ def download_files_with_progress(
     if not wanted:  # pragma: no cover
         return
 
+    def check_cancelled() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelled(f"Download de {model_label!r} cancelado pelo usuario")
+
     def emit(filename: str, index: int, done: int, total: int | None, finished: bool) -> None:
+        check_cancelled()
         if on_progress is None:
             return
         try:
@@ -112,6 +127,7 @@ def download_files_with_progress(
             pass
 
     for index, filename in enumerate(wanted, 1):
+        check_cancelled()
         emit(filename, index, 0, None, False)
         last = {"done": 0, "total": None}
 
@@ -133,6 +149,7 @@ def download_files_with_progress(
                 self._emit()
 
             def update(self, n=1):
+                check_cancelled()
                 super().update(n)
                 last["done"] = int(self.n)
                 last["total"] = int(self.total) if self.total else None
@@ -157,6 +174,7 @@ def download_files_with_progress(
             local_files_only=False,
             tqdm_class=ReportingTqdm,
         )
+        check_cancelled()
         emit(filename, index, last["total"] or last["done"], last["total"] or last["done"], True)
 
 
@@ -164,6 +182,7 @@ def download_model_with_progress(
     model: str,
     download_root: Path | str,
     on_progress: Callable[[ModelDownloadProgress], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> None:
     """Baixa os arquivos do faster-whisper com progresso real de bytes."""
     from huggingface_hub import list_repo_files
@@ -180,7 +199,9 @@ def download_model_with_progress(
         raise RuntimeError(f"modelo {model!r} nao contem model.bin em {repo_id}")
     # O arquivo grande por ultimo: a janela mostra o progresso mais demorado.
     wanted.sort(key=lambda name: name == "model.bin")
-    download_files_with_progress(model, repo_id, wanted, download_root, on_progress)
+    download_files_with_progress(
+        model, repo_id, wanted, download_root, on_progress, cancel_event
+    )
 
 
 def load_wav_pcm16k(wav_path: Path | str) -> np.ndarray:
@@ -287,6 +308,7 @@ class WhisperTranscriber:
         download_fallbacks: bool = True,
         allow_initial_download: bool = False,
         on_attempt: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ):
         register_cuda_dlls()
         import faster_whisper
@@ -310,6 +332,7 @@ class WhisperTranscriber:
         # uma vez. Depois de carregado, a transcricao continua 100% local.
         self.allow_initial_download = bool(allow_initial_download)
         self.on_attempt = on_attempt
+        self.cancel_event = cancel_event
         self.fallback_reason: str | None = None
         self.attempts: list[str] = []
         self.model = None
@@ -332,7 +355,9 @@ class WhisperTranscriber:
                 f"modelo {model_name!r} nao esta no cache local "
                 "(Acesso ao Modelo = Offline, sem permissao de primeiro download)"
             )
-        download_model_with_progress(model_name, self.download_root, progress_callback)
+        download_model_with_progress(
+            model_name, self.download_root, progress_callback, self.cancel_event
+        )
 
     def _make_model(self, model_name: str, device: str, compute_type: str):
         kwargs = {
@@ -378,6 +403,8 @@ class WhisperTranscriber:
 
         last_reason = "nenhuma tentativa registrada"
         for index, (device, compute, name, allow_download) in enumerate(unique):
+            if self.cancel_event is not None and self.cancel_event.is_set():
+                raise DownloadCancelled("Download cancelado pelo usuario")
             label = f"{name} @ {device}/{compute}"
             try:
                 if device == "cuda" and self._ctranslate2.get_cuda_device_count() < 1:
